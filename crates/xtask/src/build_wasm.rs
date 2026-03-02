@@ -174,11 +174,9 @@ pub fn run_wasm(args: &BuildWasm) -> Result<()> {
 
     fs::create_dir_all("target/scratch").unwrap();
 
-    let exported_functions = format!(
-        "{}{}",
-        fs::read_to_string("lib/src/wasm/stdlib-symbols.txt")?,
-        fs::read_to_string("lib/binding_web/lib/exports.txt")?
-    )
+    // Stdlib symbols are provided by the web stdlib side module,
+    // so only export tree-sitter API functions from the main module.
+    let exported_functions = fs::read_to_string("lib/binding_web/lib/exports.txt")?
     .replace('"', "")
     .lines()
     .fold(String::new(), |mut output, line| {
