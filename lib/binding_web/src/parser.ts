@@ -4,6 +4,8 @@ import { marshalRange, unmarshalRange } from './marshal';
 import { checkModule, initializeBinding } from './bindings';
 import { Tree } from './tree';
 import { newFinalizer } from './finalization_registry';
+// @ts-ignore — generated file, may not exist until build-wasm is run
+import { WEB_STDLIB_WASM } from '../lib/web-stdlib-blob.js';
 
 /**
  * Options for parsing
@@ -113,6 +115,18 @@ export class Parser {
    */
   static async init(moduleOptions?: Partial<EmscriptenModule>) {
     setModule(await initializeBinding(moduleOptions));
+
+    // Load the pre-compiled stdlib side module so its exports
+    // are available for grammar side modules to import.
+    if (typeof WEB_STDLIB_WASM === 'string') {
+      const binaryString = atob(WEB_STDLIB_WASM);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      await C.loadWebAssemblyModule(bytes, { loadAsync: true });
+    }
+
     TRANSFER_BUFFER = C._ts_init();
     LANGUAGE_VERSION = C.getValue(TRANSFER_BUFFER, 'i32');
     MIN_COMPATIBLE_VERSION = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, 'i32');

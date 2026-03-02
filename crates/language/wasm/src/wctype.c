@@ -14,3 +14,7 @@ int iswpunct(wint_t wch) {
          (wch >= 91 && wch <= 96) ||
          (wch >= 123 && wch <= 126);
 }
+
+int isalpha(int c) {
+    return ((unsigned)c - 'a' < 26) || ((unsigned)c - 'A' < 26);
+}

@@ -9,6 +9,7 @@
 "iswspace",
 "iswupper",
 "iswxdigit",
+"isalpha",
 "malloc",
 "memchr",
 "memcmp",

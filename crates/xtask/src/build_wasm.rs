@@ -125,6 +125,9 @@ pub fn run_wasm(args: &BuildWasm) -> Result<()> {
         ));
     };
 
+    // Build the web stdlib side module before the main compilation
+    run_web_stdlib(&source)?;
+
     let mut command = match source {
         EmccSource::Native => Command::new(emcc_name),
         EmccSource::Docker | EmccSource::Podman => {
@@ -587,6 +590,123 @@ fn extract_tar_gz_with_strip(archive_path: &Path, destination: &Path) -> Result<
     }
 
     Ok(())
+}
+
+fn run_web_stdlib(source: &EmccSource) -> Result<()> {
+    let allocator_symbols: HashSet<&str> =
+        ["malloc", "free", "calloc", "realloc"].into_iter().collect();
+
+    let symbols: Vec<String> = fs::read_to_string("lib/src/wasm/stdlib-symbols.txt")?
+        .lines()
+        .filter_map(|line| {
+            // Each line is like "malloc", — strip quotes and trailing comma
+            let trimmed = line.trim().trim_end_matches(',');
+            let name = trimmed.trim_matches('"');
+            if name.is_empty() || allocator_symbols.contains(name) {
+                None
+            } else {
+                Some(format!("_{name}"))
+            }
+        })
+        .collect();
+
+    // Also export __assert_fail
+    let mut all_symbols = symbols;
+    all_symbols.push("___assert_fail".to_string());
+
+    let exported_functions = format!(
+        "EXPORTED_FUNCTIONS=[{}]",
+        all_symbols.join(",")
+    );
+
+    let emcc_name = if cfg!(windows) { "emcc.bat" } else { "emcc" };
+
+    let mut command = match source {
+        EmccSource::Native => Command::new(emcc_name),
+        EmccSource::Docker | EmccSource::Podman => {
+            let mut command = match source {
+                EmccSource::Docker => Command::new("docker"),
+                EmccSource::Podman => Command::new("podman"),
+                EmccSource::Native => unreachable!(),
+            };
+            command.args(["run", "--rm"]);
+
+            let mut volume_string = OsString::from(std::env::current_dir().unwrap());
+            volume_string.push(":/src:Z");
+            command.args([OsStr::new("--volume"), &volume_string]);
+
+            command.env("PODMAN_USERNS", "keep-id");
+
+            #[cfg(unix)]
+            {
+                #[link(name = "c")]
+                unsafe extern "C" {
+                    fn getuid() -> u32;
+                }
+                if *source == EmccSource::Docker {
+                    let user_id = unsafe { getuid() };
+                    command.args(["--user", &user_id.to_string()]);
+                }
+            };
+
+            command.args([EMSCRIPTEN_TAG, "emcc"]);
+            command
+        }
+    };
+
+    fs::create_dir_all("target/scratch").unwrap();
+
+    let compile_output = command
+        .args([
+            "-s", "SIDE_MODULE=2",
+            "-Os",
+            "-o", "target/scratch/web-stdlib.wasm",
+            "-s", &exported_functions,
+            "crates/language/wasm/src/web_stdlib.c",
+        ])
+        .output()?;
+
+    bail_on_err(
+        &compile_output,
+        "Failed to compile the web stdlib side module",
+    )?;
+
+    let wasm_bytes = fs::read("target/scratch/web-stdlib.wasm")?;
+    let encoded = base64_encode(&wasm_bytes);
+    let js_content = format!("export const WEB_STDLIB_WASM = \"{encoded}\";\n");
+    fs::write("lib/binding_web/lib/web-stdlib-blob.js", js_content)?;
+
+    Ok(())
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let chunks = data.chunks(3);
+    for chunk in chunks {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
+        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
+
+        if chunk.len() > 1 {
+            result.push(ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+
+        if chunk.len() > 2 {
+            result.push(ALPHABET[(triple & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
 }
 
 pub fn run_wasm_stdlib() -> Result<()> {
